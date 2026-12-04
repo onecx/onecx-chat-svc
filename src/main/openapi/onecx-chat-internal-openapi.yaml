@@ -364,6 +364,22 @@ paths:
           required: true
           schema:
             type: string
+        - name: status
+          in: query
+          required: false
+          description: Return only entries in this status. Without it, every entry except IN_PROGRESS
+            checkpoints is returned (the replay view).
+          schema:
+            $ref: '#/components/schemas/EntryStatus'
+        - name: modifiedBeforeSecs
+          in: query
+          required: false
+          description: Return only entries last modified more than this many seconds ago, measured
+            on the clock of the chat service.
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
       responses:
         "200":
           description: OK
@@ -768,6 +784,10 @@ components:
         agentConfigVersion:
           type: string
           maxLength: 255
+        userId:
+          type: string
+          description: Author of a HUMAN entry, copied to the chat message created when the entry
+            reaches a terminal status.
         chat:
           $ref: '#/components/schemas/Chat'
         status:
@@ -794,6 +814,10 @@ components:
     ChatConversationEntry:
       type: object
       properties:
+        creationDate:
+          $ref: '#/components/schemas/OffsetDateTime'
+        modificationDate:
+          $ref: '#/components/schemas/OffsetDateTime'
         chat:
           $ref: '#/components/schemas/Chat'
         sequenceNumber:
