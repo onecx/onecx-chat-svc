@@ -82,7 +82,7 @@ public class ConversationEntryService {
      * returns data ordered by sequence.
      */
     public List<ConversationEntry> replay(Chat chat) {
-        return dao.findReplayEntries(chat);
+        return dao.findEntries(chat, null, null);
     }
 
     /**
@@ -116,12 +116,13 @@ public class ConversationEntryService {
         entry.setStatus(status);
         entry.setText(text);
         entry.setAgentConfigVersion(agentConfigVersion);
+        entry.setUserId(userId);
 
         Long nextSequence = dao.findMaxSequenceByChat(chat) + 1;
 
         entry.setSequence(nextSequence);
         dao.create(entry);
-        createMessageIfFinished(entry, userId);
+        createMessageIfFinished(entry);
 
         return entry;
     }
@@ -138,7 +139,7 @@ public class ConversationEntryService {
     private ConversationEntry update(ConversationEntry entry, ConversationEntry.EntryType newType,
             ConversationEntry.EntryStatus newStatus, String newText, String agentConfigVersion, String userId) {
 
-        validateImmutableMetadata(entry, newType, agentConfigVersion);
+        validateImmutableMetadata(entry, newType, agentConfigVersion, userId);
         if (isNoOps(entry, newStatus, newText, agentConfigVersion)) {
             return entry;
         }
@@ -150,9 +151,12 @@ public class ConversationEntryService {
         if (entry.getAgentConfigVersion() == null) {
             entry.setAgentConfigVersion(agentConfigVersion);
         }
+        if (entry.getUserId() == null) {
+            entry.setUserId(userId);
+        }
 
         final ConversationEntry updated = dao.update(entry);
-        createMessageIfFinished(updated, userId);
+        createMessageIfFinished(updated);
 
         return updated;
     }
@@ -163,9 +167,10 @@ public class ConversationEntryService {
      * Only called on the first transition to a terminal state, since terminal entries
      * are rejected by {@link #validateTerminalState(ConversationEntry)}. The message type
      * mirrors the entry's type so that voice turns appear in the existing message history
-     * alongside typed chat. A HUMAN message carries the given author.
+     * alongside typed chat. A HUMAN message carries the entry's author, recorded by the first
+     * write that named one, so a terminal write does not have to repeat it.
      */
-    private void createMessageIfFinished(ConversationEntry entry, String userId) {
+    private void createMessageIfFinished(ConversationEntry entry) {
         if (!isTerminal(entry.getStatus()) || entry.getText() == null || entry.getText().isBlank()) {
             return;
         }
@@ -175,7 +180,7 @@ public class ConversationEntryService {
         message.setType(entry.getType() == ConversationEntry.EntryType.HUMAN ? Message.MessageType.HUMAN
                 : Message.MessageType.ASSISTANT);
         if (entry.getType() == ConversationEntry.EntryType.HUMAN) {
-            message.setUserId(userId);
+            message.setUserId(entry.getUserId());
         }
         messageDAO.create(message);
     }
@@ -197,13 +202,16 @@ public class ConversationEntryService {
     }
 
     private void validateImmutableMetadata(ConversationEntry entry, ConversationEntry.EntryType type,
-            String agentConfigVersion) {
+            String agentConfigVersion, String userId) {
         if (entry.getType() != type) {
             throw new IdempotencyConflictException("Conversation entry type must not change.");
         }
         if (entry.getAgentConfigVersion() != null && agentConfigVersion != null
                 && !Objects.equals(entry.getAgentConfigVersion(), agentConfigVersion)) {
             throw new IdempotencyConflictException("Agent configuration version must not change.");
+        }
+        if (entry.getUserId() != null && userId != null && !Objects.equals(entry.getUserId(), userId)) {
+            throw new IdempotencyConflictException("Conversation entry author must not change.");
         }
     }
 

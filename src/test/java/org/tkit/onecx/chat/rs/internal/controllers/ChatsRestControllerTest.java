@@ -1651,6 +1651,123 @@ class ChatsRestControllerTest extends AbstractTest {
         assertThat(byType.get(MessageTypeDTO.ASSISTANT).getUserId()).isNull();
     }
 
+    @Test
+    void humanEntryKeepsItsAuthorWhenTheTerminalWriteOmitsItTest() {
+        var chat = createAiChatForConversationEntries();
+
+        var open = conversationEntry();
+        open.setStatus(EntryStatusDTO.IN_PROGRESS);
+        open.setText("Hi");
+        open.setIdempotencyKey("two-step-human");
+        open.setUserId("user-7");
+        putConversationEntry(chat.getId(), open);
+
+        // Repeating the same author is allowed.
+        var grown = conversationEntry();
+        grown.setStatus(EntryStatusDTO.IN_PROGRESS);
+        grown.setText("Hi th");
+        grown.setIdempotencyKey("two-step-human");
+        grown.setUserId("user-7");
+        putConversationEntry(chat.getId(), grown);
+
+        var done = conversationEntry();
+        done.setStatus(EntryStatusDTO.COMPLETED);
+        done.setText("Hi there");
+        done.setIdempotencyKey("two-step-human");
+        putConversationEntry(chat.getId(), done);
+
+        var messages = getMessages(chat.getId());
+        assertThat(messages).hasSize(1);
+        assertThat(messages.get(0).getText()).isEqualTo("Hi there");
+        assertThat(messages.get(0).getUserId()).isEqualTo("user-7");
+    }
+
+    @Test
+    void humanEntryWithoutAuthorCreatesMessageWithoutAuthorTest() {
+        var chat = createAiChatForConversationEntries();
+
+        var human = conversationEntry();
+        human.setStatus(EntryStatusDTO.COMPLETED);
+        human.setText("Anonymous");
+        human.setIdempotencyKey("no-author-human");
+        putConversationEntry(chat.getId(), human);
+
+        var messages = getMessages(chat.getId());
+        assertThat(messages).hasSize(1);
+        assertThat(messages.get(0).getUserId()).isNull();
+    }
+
+    @Test
+    void conversationEntryRejectsChangedAuthorTest() {
+        var chat = createAiChatForConversationEntries();
+
+        var open = conversationEntry();
+        open.setStatus(EntryStatusDTO.IN_PROGRESS);
+        open.setText("Hi");
+        open.setIdempotencyKey("author-change");
+        open.setUserId("user-7");
+        putConversationEntry(chat.getId(), open);
+
+        var otherAuthor = conversationEntry();
+        otherAuthor.setStatus(EntryStatusDTO.COMPLETED);
+        otherAuthor.setText("Hi there");
+        otherAuthor.setIdempotencyKey("author-change");
+        otherAuthor.setUserId("user-8");
+
+        var problem = given()
+                .auth().oauth2(getKeycloakClientToken("testClient"))
+                .pathParam("chatId", chat.getId())
+                .contentType(APPLICATION_JSON)
+                .body(otherAuthor)
+                .put("{chatId}/conversation-entries")
+                .then()
+                .statusCode(BAD_REQUEST.getStatusCode())
+                .extract()
+                .as(ProblemDetailResponseDTO.class);
+        assertThat(problem.getErrorCode()).isEqualTo("IDEMPOTENCY_CONFLICT");
+        assertThat(getConversationEntries(chat.getId(), Map.of("status", "IN_PROGRESS")))
+                .extracting(ChatConversationEntryDTO::getText).containsExactly("Hi");
+    }
+
+    @Test
+    void getConversationEntriesReturnsCheckpointsOlderThanTheAgeTest() throws InterruptedException {
+        var chat = createAiChatForConversationEntries();
+
+        var stale = conversationEntry();
+        stale.setType(ConversationTypeDTO.ASSISTANT);
+        stale.setStatus(EntryStatusDTO.IN_PROGRESS);
+        stale.setText("Stale");
+        stale.setIdempotencyKey("stale-key");
+        putConversationEntry(chat.getId(), stale);
+
+        Thread.sleep(1500);
+
+        var fresh = conversationEntry();
+        fresh.setType(ConversationTypeDTO.ASSISTANT);
+        fresh.setStatus(EntryStatusDTO.IN_PROGRESS);
+        fresh.setText("Fresh");
+        fresh.setIdempotencyKey("fresh-key");
+        putConversationEntry(chat.getId(), fresh);
+
+        assertThat(getConversationEntries(chat.getId(), Map.of("status", "IN_PROGRESS", "modifiedBeforeSecs", 1)))
+                .extracting(ChatConversationEntryDTO::getIdempotencyKey).containsExactly("stale-key");
+        // Without a status the age applies to the replay view, which has no IN_PROGRESS checkpoints.
+        assertThat(getConversationEntries(chat.getId(), Map.of("modifiedBeforeSecs", 1))).isEmpty();
+    }
+
+    private List<MessageDTO> getMessages(String chatId) {
+        return given()
+                .auth().oauth2(getKeycloakClientToken("testClient"))
+                .contentType(APPLICATION_JSON)
+                .pathParam("chatId", chatId)
+                .get("{chatId}/messages")
+                .then()
+                .statusCode(OK.getStatusCode())
+                .extract()
+                .as(new TypeRef<List<MessageDTO>>() {
+                });
+    }
+
     private void putConversationEntry(String chatId, CreateOrUpdateConversationEntryDTO entry) {
         given()
                 .auth().oauth2(getKeycloakClientToken("testClient"))

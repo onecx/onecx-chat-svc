@@ -375,7 +375,9 @@ paths:
           in: query
           required: false
           description: Return only entries last modified more than this many seconds ago, measured
-            on the clock of the chat service.
+            on the clock of the chat service. It combines with status; without status it applies to
+            the replay view, which excludes IN_PROGRESS checkpoints, so pass status=IN_PROGRESS to
+            find stale checkpoints.
           schema:
             type: integer
             format: int64
@@ -786,8 +788,9 @@ components:
           maxLength: 255
         userId:
           type: string
-          description: Author of a HUMAN entry, copied to the chat message created when the entry
-            reaches a terminal status.
+          description: Author of a HUMAN entry. It is recorded by the first write that names it, must
+            not change afterwards, and is copied to the chat message created when the entry reaches a
+            terminal status, so later writes may omit it.
         chat:
           $ref: '#/components/schemas/Chat'
         status:

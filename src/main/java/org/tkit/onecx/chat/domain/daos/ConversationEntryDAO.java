@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Optional;
 
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.persistence.criteria.Predicate;
 import jakarta.transaction.Transactional;
 
 import org.tkit.onecx.chat.domain.models.Chat;
@@ -64,32 +65,6 @@ public class ConversationEntryDAO extends AbstractDAO<ConversationEntry> {
         }
     }
 
-    public List<ConversationEntry> findReplayEntries(Chat chat) {
-
-        try {
-            var cb = this.getEntityManager().getCriteriaBuilder();
-            var cq = cb.createQuery(ConversationEntry.class);
-            var root = cq.from(ConversationEntry.class);
-
-            cq.where(
-                    cb.and(
-                            cb.equal(root.get(ConversationEntry_.CHAT), chat),
-                            cb.notEqual(
-                                    root.get(ConversationEntry_.STATUS),
-                                    ConversationEntry.EntryStatus.IN_PROGRESS)));
-
-            cq.orderBy(
-                    cb.asc(root.get(ConversationEntry_.SEQUENCE)));
-
-            return this.getEntityManager()
-                    .createQuery(cq)
-                    .getResultList();
-
-        } catch (Exception ex) {
-            throw new DAOException(ErrorKeys.ERROR_FIND_CONVERSATION_ENTRY_REPLAY_ENTRIES, ex);
-        }
-    }
-
     /**
      * Entries of a chat, ordered by sequence.
      *
@@ -105,7 +80,7 @@ public class ConversationEntryDAO extends AbstractDAO<ConversationEntry> {
             var cq = cb.createQuery(ConversationEntry.class);
             var root = cq.from(ConversationEntry.class);
 
-            var predicates = new ArrayList<jakarta.persistence.criteria.Predicate>();
+            var predicates = new ArrayList<Predicate>();
             predicates.add(cb.equal(root.get(ConversationEntry_.CHAT), chat));
             if (status == null) {
                 predicates.add(cb.notEqual(root.get(ConversationEntry_.STATUS),
@@ -116,7 +91,7 @@ public class ConversationEntryDAO extends AbstractDAO<ConversationEntry> {
             if (modifiedBefore != null) {
                 predicates.add(cb.lessThan(root.get(AbstractTraceableEntity_.MODIFICATION_DATE), modifiedBefore));
             }
-            cq.where(predicates.toArray(new jakarta.persistence.criteria.Predicate[0]));
+            cq.where(predicates.toArray(new Predicate[0]));
             cq.orderBy(cb.asc(root.get(ConversationEntry_.SEQUENCE)));
 
             return this.getEntityManager()
@@ -132,7 +107,6 @@ public class ConversationEntryDAO extends AbstractDAO<ConversationEntry> {
 
         ERROR_FIND_CONVERSATION_ENTRY_BY_IDEMPOTENCY_KEY,
         ERROR_FIND_CONVERSATION_ENTRY_MAX_SEQUENCE,
-        ERROR_FIND_CONVERSATION_ENTRY_REPLAY_ENTRIES,
         ERROR_FIND_CONVERSATION_ENTRIES;
 
     }
