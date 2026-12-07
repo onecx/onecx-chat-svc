@@ -9,6 +9,7 @@ import static org.mockserver.model.HttpRequest.request;
 import static org.mockserver.model.HttpResponse.response;
 
 import java.time.Duration;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 
@@ -26,6 +27,7 @@ import org.mockserver.model.Header;
 import org.mockserver.model.JsonBody;
 import org.tkit.onecx.chat.test.AbstractTest;
 import org.tkit.quarkus.security.test.GenerateKeycloakClient;
+import org.tkit.quarkus.test.JdbcTestHelper;
 import org.tkit.quarkus.test.WithDBData;
 
 import gen.org.tkit.onecx.chat.rs.internal.model.*;
@@ -1730,7 +1732,7 @@ class ChatsRestControllerTest extends AbstractTest {
     }
 
     @Test
-    void getConversationEntriesReturnsCheckpointsOlderThanTheAgeTest() throws InterruptedException {
+    void getConversationEntriesReturnsCheckpointsOlderThanTheAgeTest() {
         var chat = createAiChatForConversationEntries();
 
         var stale = conversationEntry();
@@ -1739,8 +1741,7 @@ class ChatsRestControllerTest extends AbstractTest {
         stale.setText("Stale");
         stale.setIdempotencyKey("stale-key");
         putConversationEntry(chat.getId(), stale);
-
-        Thread.sleep(1500);
+        backdateConversationEntry("stale-key", LocalDateTime.now().minusHours(2));
 
         var fresh = conversationEntry();
         fresh.setType(ConversationTypeDTO.ASSISTANT);
@@ -1749,10 +1750,20 @@ class ChatsRestControllerTest extends AbstractTest {
         fresh.setIdempotencyKey("fresh-key");
         putConversationEntry(chat.getId(), fresh);
 
-        assertThat(getConversationEntries(chat.getId(), Map.of("status", "IN_PROGRESS", "modifiedBeforeSecs", 1)))
+        assertThat(getConversationEntries(chat.getId(), Map.of("status", "IN_PROGRESS", "modifiedBeforeSecs", 3600)))
                 .extracting(ChatConversationEntryDTO::getIdempotencyKey).containsExactly("stale-key");
         // Without a status the age applies to the replay view, which has no IN_PROGRESS checkpoints.
-        assertThat(getConversationEntries(chat.getId(), Map.of("modifiedBeforeSecs", 1))).isEmpty();
+        assertThat(getConversationEntries(chat.getId(), Map.of("modifiedBeforeSecs", 3600))).isEmpty();
+    }
+
+    /**
+     * Ages an entry without waiting: a direct JDBC update skips the service's modification-date
+     * stamping and works in both the in-process and the integration test.
+     */
+    private void backdateConversationEntry(String idempotencyKey, LocalDateTime modificationDate) {
+        assertThat(new JdbcTestHelper().executeUpdate(
+                "UPDATE conversation_entry SET modificationdate = ? WHERE idempotency_key = ?",
+                modificationDate, idempotencyKey)).isEqualTo(1);
     }
 
     private List<MessageDTO> getMessages(String chatId) {
