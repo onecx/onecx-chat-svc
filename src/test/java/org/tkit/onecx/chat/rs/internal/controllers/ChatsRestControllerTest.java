@@ -4,6 +4,7 @@ import static io.restassured.RestAssured.given;
 import static jakarta.ws.rs.core.MediaType.APPLICATION_JSON;
 import static jakarta.ws.rs.core.Response.Status.*;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.awaitility.Awaitility.await;
 import static org.mockserver.model.HttpRequest.request;
 import static org.mockserver.model.HttpResponse.response;
@@ -526,14 +527,12 @@ class ChatsRestControllerTest extends AbstractTest {
                 .body().as(ChatDTO.class);
 
         assertThat(chatResponseDto).isNotNull();
-        assertThat(chatResponseDto.getParticipants()).isNotNull().isNotEmpty().hasSize(2);
-        assertThat(chatResponseDto.getParticipants().get(0).getUserId()).isEqualTo("user1");
-        assertThat(chatResponseDto.getParticipants().get(0).getEmail()).isEqualTo("user1@example.com");
-        assertThat(chatResponseDto.getParticipants().get(0).getUserName()).isEqualTo("Human");
-
-        assertThat(chatResponseDto.getParticipants().get(1).getUserId()).isEqualTo("user2");
-        assertThat(chatResponseDto.getParticipants().get(1).getEmail()).isEqualTo("user2@example.com");
-        assertThat(chatResponseDto.getParticipants().get(1).getUserName()).isEqualTo("Human updated");
+        // Participants are a set: their order in the response is not defined.
+        assertThat(chatResponseDto.getParticipants())
+                .extracting(ParticipantDTO::getUserId, ParticipantDTO::getEmail, ParticipantDTO::getUserName)
+                .containsExactlyInAnyOrder(
+                        tuple("user1", "user1@example.com", "Human"),
+                        tuple("user2", "user2@example.com", "Human updated"));
     }
 
     @Test
