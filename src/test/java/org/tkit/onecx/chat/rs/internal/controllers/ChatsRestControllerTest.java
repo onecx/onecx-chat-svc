@@ -1650,6 +1650,9 @@ class ChatsRestControllerTest extends AbstractTest {
         assertThat(byType.get(MessageTypeDTO.HUMAN).getUserId()).isEqualTo("user-7");
         assertThat(byType.get(MessageTypeDTO.HUMAN).getText()).isEqualTo("Hi there");
         assertThat(byType.get(MessageTypeDTO.ASSISTANT).getUserId()).isNull();
+        // the entry's terminal status is kept, so the client can mark the interrupted reply
+        assertThat(byType.get(MessageTypeDTO.HUMAN).getStatus()).isEqualTo(MessageStatusDTO.COMPLETED);
+        assertThat(byType.get(MessageTypeDTO.ASSISTANT).getStatus()).isEqualTo(MessageStatusDTO.INTERRUPTED);
     }
 
     @Test
@@ -2191,6 +2194,10 @@ class ChatsRestControllerTest extends AbstractTest {
                 .containsExactlyInAnyOrder("typed question", "voice turn text");
         // and the voice-derived message is returned together with the typed one in creation-date order
         assertThat(response).extracting(MessageDTO::getCreationDate).isSorted();
+        // only the voice-derived message carries a status
+        var byText = response.stream().collect(java.util.stream.Collectors.toMap(MessageDTO::getText, m -> m));
+        assertThat(byText.get("typed question").getStatus()).isNull();
+        assertThat(byText.get("voice turn text").getStatus()).isEqualTo(MessageStatusDTO.COMPLETED);
     }
 
     @Test

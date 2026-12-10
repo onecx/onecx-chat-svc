@@ -168,7 +168,8 @@ public class ConversationEntryService {
      * are rejected by {@link #validateTerminalState(ConversationEntry)}. The message type
      * mirrors the entry's type so that voice turns appear in the existing message history
      * alongside typed chat. A HUMAN message carries the entry's author, recorded by the first
-     * write that named one, so a terminal write does not have to repeat it.
+     * write that named one, so a terminal write does not have to repeat it. The message keeps the
+     * entry's terminal status, so clients can mark an interrupted reply in the history.
      */
     private void createMessageIfFinished(ConversationEntry entry) {
         if (!isTerminal(entry.getStatus()) || entry.getText() == null || entry.getText().isBlank()) {
@@ -182,6 +183,9 @@ public class ConversationEntryService {
         if (entry.getType() == ConversationEntry.EntryType.HUMAN) {
             message.setUserId(entry.getUserId());
         }
+        message.setStatus(entry.getStatus() == ConversationEntry.EntryStatus.INTERRUPTED
+                ? Message.MessageStatus.INTERRUPTED
+                : Message.MessageStatus.COMPLETED);
         messageDAO.create(message);
     }
 
