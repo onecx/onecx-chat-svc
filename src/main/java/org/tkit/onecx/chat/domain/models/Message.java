@@ -30,6 +30,14 @@ public class Message extends TraceableEntity {
     @Column(name = "USER_ID")
     private String userId;
 
+    /**
+     * How a voice turn ended: {@code COMPLETED} or {@code INTERRUPTED}, copied from its conversation entry.
+     * {@code null} for messages that were not created from a conversation entry, e.g. typed messages.
+     */
+    @Column(name = "STATUS")
+    @Enumerated(EnumType.STRING)
+    private MessageStatus status;
+
     @ManyToOne(fetch = LAZY)
     @JoinColumn(name = "CHAT_ID")
     private Chat chat;
@@ -38,6 +46,11 @@ public class Message extends TraceableEntity {
         SYSTEM,
         HUMAN,
         ASSISTANT,
+    }
+
+    public enum MessageStatus {
+        COMPLETED,
+        INTERRUPTED,
     }
 
 }
