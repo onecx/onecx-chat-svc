@@ -4,12 +4,15 @@ import static io.restassured.RestAssured.given;
 import static jakarta.ws.rs.core.MediaType.APPLICATION_JSON;
 import static jakarta.ws.rs.core.Response.Status.*;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.awaitility.Awaitility.await;
 import static org.mockserver.model.HttpRequest.request;
 import static org.mockserver.model.HttpResponse.response;
 
 import java.time.Duration;
+import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 
 import jakarta.ws.rs.HttpMethod;
 import jakarta.ws.rs.core.HttpHeaders;
@@ -25,6 +28,7 @@ import org.mockserver.model.Header;
 import org.mockserver.model.JsonBody;
 import org.tkit.onecx.chat.test.AbstractTest;
 import org.tkit.quarkus.security.test.GenerateKeycloakClient;
+import org.tkit.quarkus.test.JdbcTestHelper;
 import org.tkit.quarkus.test.WithDBData;
 
 import gen.org.tkit.onecx.chat.rs.internal.model.*;
@@ -523,14 +527,12 @@ class ChatsRestControllerTest extends AbstractTest {
                 .body().as(ChatDTO.class);
 
         assertThat(chatResponseDto).isNotNull();
-        assertThat(chatResponseDto.getParticipants()).isNotNull().isNotEmpty().hasSize(2);
-        assertThat(chatResponseDto.getParticipants().get(0).getUserId()).isEqualTo("user1");
-        assertThat(chatResponseDto.getParticipants().get(0).getEmail()).isEqualTo("user1@example.com");
-        assertThat(chatResponseDto.getParticipants().get(0).getUserName()).isEqualTo("Human");
-
-        assertThat(chatResponseDto.getParticipants().get(1).getUserId()).isEqualTo("user2");
-        assertThat(chatResponseDto.getParticipants().get(1).getEmail()).isEqualTo("user2@example.com");
-        assertThat(chatResponseDto.getParticipants().get(1).getUserName()).isEqualTo("Human updated");
+        // Participants are a set: their order in the response is not defined.
+        assertThat(chatResponseDto.getParticipants())
+                .extracting(ParticipantDTO::getUserId, ParticipantDTO::getEmail, ParticipantDTO::getUserName)
+                .containsExactlyInAnyOrder(
+                        tuple("user1", "user1@example.com", "Human"),
+                        tuple("user2", "user2@example.com", "Human updated"));
     }
 
     @Test
@@ -1562,6 +1564,243 @@ class ChatsRestControllerTest extends AbstractTest {
         assertThat(response).isNotNull().hasSize(1);
         assertThat(response.get(0).getIdempotencyKey()).isEqualTo("completed-key");
         assertThat(response.get(0).getStatus()).isEqualTo(EntryStatusDTO.COMPLETED);
+    }
+
+    @Test
+    void getConversationEntriesFilteredByStatusAndAgeTest() {
+        var chat = createAiChatForConversationEntries();
+
+        var open = conversationEntry();
+        open.setType(ConversationTypeDTO.ASSISTANT);
+        open.setStatus(EntryStatusDTO.IN_PROGRESS);
+        open.setText("Hel");
+        open.setIdempotencyKey("open-key");
+        putConversationEntry(chat.getId(), open);
+
+        var done = conversationEntry();
+        done.setStatus(EntryStatusDTO.COMPLETED);
+        done.setText("Hello");
+        done.setIdempotencyKey("done-key");
+        putConversationEntry(chat.getId(), done);
+
+        var inProgress = getConversationEntries(chat.getId(), Map.of("status", "IN_PROGRESS"));
+        assertThat(inProgress).hasSize(1);
+        assertThat(inProgress.get(0).getIdempotencyKey()).isEqualTo("open-key");
+        assertThat(inProgress.get(0).getStatus()).isEqualTo(EntryStatusDTO.IN_PROGRESS);
+        assertThat(inProgress.get(0).getText()).isEqualTo("Hel");
+        assertThat(inProgress.get(0).getCreationDate()).isNotNull();
+        assertThat(inProgress.get(0).getModificationDate()).isNotNull();
+
+        var completed = getConversationEntries(chat.getId(), Map.of("status", "COMPLETED"));
+        assertThat(completed).extracting(ChatConversationEntryDTO::getIdempotencyKey).containsExactly("done-key");
+
+        // Nothing was modified an hour ago; everything was modified before "now".
+        assertThat(getConversationEntries(chat.getId(), Map.of("status", "IN_PROGRESS", "modifiedBeforeSecs", 3600)))
+                .isEmpty();
+        assertThat(getConversationEntries(chat.getId(), Map.of("modifiedBeforeSecs", 3600))).isEmpty();
+        assertThat(getConversationEntries(chat.getId(), Map.of("status", "IN_PROGRESS", "modifiedBeforeSecs", 0)))
+                .extracting(ChatConversationEntryDTO::getIdempotencyKey).containsExactly("open-key");
+    }
+
+    @Test
+    void getConversationEntriesRejectsNegativeAgeTest() {
+        var chat = createAiChatForConversationEntries();
+        given()
+                .auth().oauth2(getKeycloakClientToken("testClient"))
+                .pathParam("chatId", chat.getId())
+                .queryParam("modifiedBeforeSecs", -1)
+                .contentType(APPLICATION_JSON)
+                .get("{chatId}/conversation-entries")
+                .then()
+                .statusCode(BAD_REQUEST.getStatusCode());
+    }
+
+    @Test
+    void terminalHumanEntryCreatesMessageWithAuthorTest() {
+        var chat = createAiChatForConversationEntries();
+
+        var human = conversationEntry();
+        human.setStatus(EntryStatusDTO.COMPLETED);
+        human.setText("Hi there");
+        human.setIdempotencyKey("human-key");
+        human.setUserId("user-7");
+        putConversationEntry(chat.getId(), human);
+
+        var assistant = conversationEntry();
+        assistant.setType(ConversationTypeDTO.ASSISTANT);
+        assistant.setStatus(EntryStatusDTO.INTERRUPTED);
+        assistant.setText("Hello");
+        assistant.setIdempotencyKey("assistant-key");
+        assistant.setUserId("user-7");
+        putConversationEntry(chat.getId(), assistant);
+
+        var messages = given()
+                .auth().oauth2(getKeycloakClientToken("testClient"))
+                .contentType(APPLICATION_JSON)
+                .pathParam("chatId", chat.getId())
+                .get("{chatId}/messages")
+                .then()
+                .statusCode(OK.getStatusCode())
+                .extract()
+                .as(new TypeRef<List<MessageDTO>>() {
+                });
+
+        assertThat(messages).hasSize(2);
+        var byType = messages.stream().collect(java.util.stream.Collectors.toMap(MessageDTO::getType, m -> m));
+        assertThat(byType.get(MessageTypeDTO.HUMAN).getUserId()).isEqualTo("user-7");
+        assertThat(byType.get(MessageTypeDTO.HUMAN).getText()).isEqualTo("Hi there");
+        assertThat(byType.get(MessageTypeDTO.ASSISTANT).getUserId()).isNull();
+    }
+
+    @Test
+    void humanEntryKeepsItsAuthorWhenTheTerminalWriteOmitsItTest() {
+        var chat = createAiChatForConversationEntries();
+
+        var open = conversationEntry();
+        open.setStatus(EntryStatusDTO.IN_PROGRESS);
+        open.setText("Hi");
+        open.setIdempotencyKey("two-step-human");
+        open.setUserId("user-7");
+        putConversationEntry(chat.getId(), open);
+
+        // Repeating the same author is allowed.
+        var grown = conversationEntry();
+        grown.setStatus(EntryStatusDTO.IN_PROGRESS);
+        grown.setText("Hi th");
+        grown.setIdempotencyKey("two-step-human");
+        grown.setUserId("user-7");
+        putConversationEntry(chat.getId(), grown);
+
+        var done = conversationEntry();
+        done.setStatus(EntryStatusDTO.COMPLETED);
+        done.setText("Hi there");
+        done.setIdempotencyKey("two-step-human");
+        putConversationEntry(chat.getId(), done);
+
+        var messages = getMessages(chat.getId());
+        assertThat(messages).hasSize(1);
+        assertThat(messages.get(0).getText()).isEqualTo("Hi there");
+        assertThat(messages.get(0).getUserId()).isEqualTo("user-7");
+    }
+
+    @Test
+    void humanEntryWithoutAuthorCreatesMessageWithoutAuthorTest() {
+        var chat = createAiChatForConversationEntries();
+
+        var human = conversationEntry();
+        human.setStatus(EntryStatusDTO.COMPLETED);
+        human.setText("Anonymous");
+        human.setIdempotencyKey("no-author-human");
+        putConversationEntry(chat.getId(), human);
+
+        var messages = getMessages(chat.getId());
+        assertThat(messages).hasSize(1);
+        assertThat(messages.get(0).getUserId()).isNull();
+    }
+
+    @Test
+    void conversationEntryRejectsChangedAuthorTest() {
+        var chat = createAiChatForConversationEntries();
+
+        var open = conversationEntry();
+        open.setStatus(EntryStatusDTO.IN_PROGRESS);
+        open.setText("Hi");
+        open.setIdempotencyKey("author-change");
+        open.setUserId("user-7");
+        putConversationEntry(chat.getId(), open);
+
+        var otherAuthor = conversationEntry();
+        otherAuthor.setStatus(EntryStatusDTO.COMPLETED);
+        otherAuthor.setText("Hi there");
+        otherAuthor.setIdempotencyKey("author-change");
+        otherAuthor.setUserId("user-8");
+
+        var problem = given()
+                .auth().oauth2(getKeycloakClientToken("testClient"))
+                .pathParam("chatId", chat.getId())
+                .contentType(APPLICATION_JSON)
+                .body(otherAuthor)
+                .put("{chatId}/conversation-entries")
+                .then()
+                .statusCode(BAD_REQUEST.getStatusCode())
+                .extract()
+                .as(ProblemDetailResponseDTO.class);
+        assertThat(problem.getErrorCode()).isEqualTo("IDEMPOTENCY_CONFLICT");
+        assertThat(getConversationEntries(chat.getId(), Map.of("status", "IN_PROGRESS")))
+                .extracting(ChatConversationEntryDTO::getText).containsExactly("Hi");
+    }
+
+    @Test
+    void getConversationEntriesReturnsCheckpointsOlderThanTheAgeTest() {
+        var chat = createAiChatForConversationEntries();
+
+        var stale = conversationEntry();
+        stale.setType(ConversationTypeDTO.ASSISTANT);
+        stale.setStatus(EntryStatusDTO.IN_PROGRESS);
+        stale.setText("Stale");
+        stale.setIdempotencyKey("stale-key");
+        putConversationEntry(chat.getId(), stale);
+        backdateConversationEntry("stale-key", LocalDateTime.now().minusHours(2));
+
+        var fresh = conversationEntry();
+        fresh.setType(ConversationTypeDTO.ASSISTANT);
+        fresh.setStatus(EntryStatusDTO.IN_PROGRESS);
+        fresh.setText("Fresh");
+        fresh.setIdempotencyKey("fresh-key");
+        putConversationEntry(chat.getId(), fresh);
+
+        assertThat(getConversationEntries(chat.getId(), Map.of("status", "IN_PROGRESS", "modifiedBeforeSecs", 3600)))
+                .extracting(ChatConversationEntryDTO::getIdempotencyKey).containsExactly("stale-key");
+        // Without a status the age applies to the replay view, which has no IN_PROGRESS checkpoints.
+        assertThat(getConversationEntries(chat.getId(), Map.of("modifiedBeforeSecs", 3600))).isEmpty();
+    }
+
+    /**
+     * Ages an entry without waiting: a direct JDBC update skips the service's modification-date
+     * stamping and works in both the in-process and the integration test.
+     */
+    private void backdateConversationEntry(String idempotencyKey, LocalDateTime modificationDate) {
+        assertThat(new JdbcTestHelper().executeUpdate(
+                "UPDATE conversation_entry SET modificationdate = ? WHERE idempotency_key = ?",
+                modificationDate, idempotencyKey)).isEqualTo(1);
+    }
+
+    private List<MessageDTO> getMessages(String chatId) {
+        return given()
+                .auth().oauth2(getKeycloakClientToken("testClient"))
+                .contentType(APPLICATION_JSON)
+                .pathParam("chatId", chatId)
+                .get("{chatId}/messages")
+                .then()
+                .statusCode(OK.getStatusCode())
+                .extract()
+                .as(new TypeRef<List<MessageDTO>>() {
+                });
+    }
+
+    private void putConversationEntry(String chatId, CreateOrUpdateConversationEntryDTO entry) {
+        given()
+                .auth().oauth2(getKeycloakClientToken("testClient"))
+                .pathParam("chatId", chatId)
+                .contentType(APPLICATION_JSON)
+                .body(entry)
+                .put("{chatId}/conversation-entries")
+                .then()
+                .statusCode(NO_CONTENT.getStatusCode());
+    }
+
+    private List<ChatConversationEntryDTO> getConversationEntries(String chatId, Map<String, ?> query) {
+        return given()
+                .auth().oauth2(getKeycloakClientToken("testClient"))
+                .pathParam("chatId", chatId)
+                .queryParams(query)
+                .contentType(APPLICATION_JSON)
+                .get("{chatId}/conversation-entries")
+                .then()
+                .statusCode(OK.getStatusCode())
+                .extract()
+                .as(new TypeRef<List<ChatConversationEntryDTO>>() {
+                });
     }
 
     @Test
