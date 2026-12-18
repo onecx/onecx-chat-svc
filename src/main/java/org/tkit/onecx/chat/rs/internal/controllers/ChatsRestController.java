@@ -220,12 +220,13 @@ public class ChatsRestController implements ChatsInternalApi {
     }
 
     @Override
-    public Response getConversationEntriesByChatId(String chatId) {
+    public Response getConversationEntriesByChatId(String chatId, EntryStatusDTO status, Long modifiedBeforeSecs) {
         var chat = dao.findById(chatId);
         if (chat == null) {
             return Response.status(Response.Status.NOT_FOUND).build();
         }
-        List<ConversationEntry> entries = conversationEntryService.replay(chat);
+        List<ConversationEntry> entries = conversationEntryService.find(chat,
+                status == null ? null : mapper.mapConversationStatus(status), modifiedBeforeSecs);
         return Response.ok(mapper.mapEntries(entries)).build();
     }
 
