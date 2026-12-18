@@ -364,6 +364,24 @@ paths:
           required: true
           schema:
             type: string
+        - name: status
+          in: query
+          required: false
+          description: Return only entries in this status. Without it, every entry except IN_PROGRESS
+            checkpoints is returned (the replay view).
+          schema:
+            $ref: '#/components/schemas/EntryStatus'
+        - name: modifiedBeforeSecs
+          in: query
+          required: false
+          description: Return only entries last modified more than this many seconds ago, measured
+            on the clock of the chat service. It combines with status; without status it applies to
+            the replay view, which excludes IN_PROGRESS checkpoints, so pass status=IN_PROGRESS to
+            find stale checkpoints.
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
       responses:
         "200":
           description: OK
@@ -401,6 +419,13 @@ components:
         - HUMAN
         - ASSISTANT
         - SYSTEM
+    MessageStatus:
+      type: string
+      description: How a voice turn ended, copied from its conversation entry. Absent for messages that
+        were not created from a conversation entry, e.g. typed messages.
+      enum:
+        - COMPLETED
+        - INTERRUPTED
     ParticipantType:
       type: string
       enum:
@@ -552,6 +577,8 @@ components:
           type: string
         userId:
           type: string
+        status:
+          $ref: '#/components/schemas/MessageStatus'
     Participant:
       required:
         - type
@@ -768,6 +795,11 @@ components:
         agentConfigVersion:
           type: string
           maxLength: 255
+        userId:
+          type: string
+          description: Author of a HUMAN entry. It is recorded by the first write that names it, must
+            not change afterwards, and is copied to the chat message created when the entry reaches a
+            terminal status, so later writes may omit it.
         chat:
           $ref: '#/components/schemas/Chat'
         status:
@@ -794,6 +826,10 @@ components:
     ChatConversationEntry:
       type: object
       properties:
+        creationDate:
+          $ref: '#/components/schemas/OffsetDateTime'
+        modificationDate:
+          $ref: '#/components/schemas/OffsetDateTime'
         chat:
           $ref: '#/components/schemas/Chat'
         sequenceNumber:

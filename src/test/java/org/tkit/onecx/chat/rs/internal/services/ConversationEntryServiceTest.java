@@ -312,6 +312,7 @@ class ConversationEntryServiceTest {
         var message = captor.getValue();
         assertThat(message.getType()).isEqualTo(Message.MessageType.HUMAN);
         assertThat(message.getText()).isEqualTo("Hello");
+        assertThat(message.getStatus()).isEqualTo(Message.MessageStatus.COMPLETED);
         assertSame(chat, message.getChat());
     }
 
@@ -338,6 +339,7 @@ class ConversationEntryServiceTest {
         var message = captor.getValue();
         assertThat(message.getType()).isEqualTo(Message.MessageType.ASSISTANT);
         assertThat(message.getText()).isEqualTo("Hello");
+        assertThat(message.getStatus()).isEqualTo(Message.MessageStatus.COMPLETED);
         assertSame(chat, message.getChat());
     }
 
@@ -359,7 +361,11 @@ class ConversationEntryServiceTest {
 
         service.createOrUpdate(chat, dto);
 
-        verify(msgDao, times(1)).create(any(Message.class));
+        var captor = ArgumentCaptor.forClass(Message.class);
+        verify(msgDao, times(1)).create(captor.capture());
+        var message = captor.getValue();
+        assertThat(message.getType()).isEqualTo(Message.MessageType.ASSISTANT);
+        assertThat(message.getStatus()).isEqualTo(Message.MessageStatus.INTERRUPTED);
     }
 
     @Test
