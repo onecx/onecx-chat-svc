@@ -65,6 +65,7 @@ public interface ChatMapper {
     @Mapping(target = "tenantId", ignore = true)
     @Mapping(target = "chat", ignore = true)
     @Mapping(target = "userId", source = "userId")
+    @Mapping(target = "status", ignore = true)
     Message createMessage(CreateMessageDTO dto);
 
     @Mapping(target = "id", ignore = true)
@@ -167,6 +168,7 @@ public interface ChatMapper {
     @Mapping(target = "tenantId", ignore = true)
     @Mapping(target = "text", source = "message")
     @Mapping(target = "userId", ignore = true)
+    @Mapping(target = "status", ignore = true)
     Message mapAiSvcMessage(ChatMessage chatResponse);
 
     @Mapping(target = "removeParticipantsItem", ignore = true)

@@ -1,5 +1,6 @@
 package org.tkit.onecx.chat.rs.internal.services;
 
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -55,20 +56,21 @@ public class ConversationEntryService {
         ConversationEntry.EntryStatus actualStatus = chatMapper.mapConversationStatus(entry.getStatus());
         final String newText = entry.getText();
         final String agentConfigVersion = entry.getAgentConfigVersion();
+        final String userId = entry.getUserId();
         Optional<ConversationEntry> existing = dao.findByChatAndIdempotencyKey(chat, idempotencyKey);
 
         if (existing.isPresent()) {
-            return update(existing.get(), actualType, actualStatus, newText, agentConfigVersion);
+            return update(existing.get(), actualType, actualStatus, newText, agentConfigVersion, userId);
         }
 
         try {
-            return create(chat, idempotencyKey, actualType, actualStatus, newText, agentConfigVersion);
+            return create(chat, idempotencyKey, actualType, actualStatus, newText, agentConfigVersion, userId);
         } catch (ConstraintException ex) {
             // Handle potential race condition where another request created
             log.debug("Persistence conflict creating conversation entry for chat {} idempotencyKey {}, retrying",
                     chat.getId(), entry.getIdempotencyKey(), ex);
             return dao.findByChatAndIdempotencyKey(chat, idempotencyKey)
-                    .map(e -> update(e, actualType, actualStatus, newText, agentConfigVersion))
+                    .map(e -> update(e, actualType, actualStatus, newText, agentConfigVersion, userId))
                     .orElseThrow(() -> ex);
         }
     }
@@ -80,7 +82,23 @@ public class ConversationEntryService {
      * returns data ordered by sequence.
      */
     public List<ConversationEntry> replay(Chat chat) {
-        return dao.findReplayEntries(chat);
+        return dao.findEntries(chat, null, null);
+    }
+
+    /**
+     * Returns entries filtered by status and age, ordered by sequence.
+     * <p>
+     * Without a status the replay view is returned (every entry except IN_PROGRESS).
+     * The age is measured against this service's clock, the same clock that stamps
+     * {@code modificationDate}, so callers never compare timestamps across clocks.
+     */
+    public List<ConversationEntry> find(Chat chat, ConversationEntry.EntryStatus status, Long modifiedBeforeSecs) {
+        if (status == null && modifiedBeforeSecs == null) {
+            return replay(chat);
+        }
+        LocalDateTime modifiedBefore = modifiedBeforeSecs == null ? null
+                : LocalDateTime.now().minusSeconds(modifiedBeforeSecs);
+        return dao.findEntries(chat, status, modifiedBefore);
     }
 
     /**
@@ -89,7 +107,7 @@ public class ConversationEntryService {
      * must never change afterwards.
      */
     private ConversationEntry create(Chat chat, String idempotencyKey, ConversationEntry.EntryType type,
-            ConversationEntry.EntryStatus status, String text, String agentConfigVersion) {
+            ConversationEntry.EntryStatus status, String text, String agentConfigVersion, String userId) {
 
         ConversationEntry entry = new ConversationEntry();
         entry.setChat(chat);
@@ -98,6 +116,7 @@ public class ConversationEntryService {
         entry.setStatus(status);
         entry.setText(text);
         entry.setAgentConfigVersion(agentConfigVersion);
+        entry.setUserId(userId);
 
         Long nextSequence = dao.findMaxSequenceByChat(chat) + 1;
 
@@ -118,9 +137,9 @@ public class ConversationEntryService {
      * - status transitions must be valid
      */
     private ConversationEntry update(ConversationEntry entry, ConversationEntry.EntryType newType,
-            ConversationEntry.EntryStatus newStatus, String newText, String agentConfigVersion) {
+            ConversationEntry.EntryStatus newStatus, String newText, String agentConfigVersion, String userId) {
 
-        validateImmutableMetadata(entry, newType, agentConfigVersion);
+        validateImmutableMetadata(entry, newType, agentConfigVersion, userId);
         if (isNoOps(entry, newStatus, newText, agentConfigVersion)) {
             return entry;
         }
@@ -131,6 +150,9 @@ public class ConversationEntryService {
         entry.setStatus(newStatus);
         if (entry.getAgentConfigVersion() == null) {
             entry.setAgentConfigVersion(agentConfigVersion);
+        }
+        if (entry.getUserId() == null) {
+            entry.setUserId(userId);
         }
 
         final ConversationEntry updated = dao.update(entry);
@@ -145,7 +167,9 @@ public class ConversationEntryService {
      * Only called on the first transition to a terminal state, since terminal entries
      * are rejected by {@link #validateTerminalState(ConversationEntry)}. The message type
      * mirrors the entry's type so that voice turns appear in the existing message history
-     * alongside typed chat.
+     * alongside typed chat. A HUMAN message carries the entry's author, recorded by the first
+     * write that named one, so a terminal write does not have to repeat it. The message keeps the
+     * entry's terminal status, so clients can mark an interrupted reply in the history.
      */
     private void createMessageIfFinished(ConversationEntry entry) {
         if (!isTerminal(entry.getStatus()) || entry.getText() == null || entry.getText().isBlank()) {
@@ -156,6 +180,12 @@ public class ConversationEntryService {
         message.setText(entry.getText());
         message.setType(entry.getType() == ConversationEntry.EntryType.HUMAN ? Message.MessageType.HUMAN
                 : Message.MessageType.ASSISTANT);
+        if (entry.getType() == ConversationEntry.EntryType.HUMAN) {
+            message.setUserId(entry.getUserId());
+        }
+        message.setStatus(entry.getStatus() == ConversationEntry.EntryStatus.INTERRUPTED
+                ? Message.MessageStatus.INTERRUPTED
+                : Message.MessageStatus.COMPLETED);
         messageDAO.create(message);
     }
 
@@ -176,13 +206,16 @@ public class ConversationEntryService {
     }
 
     private void validateImmutableMetadata(ConversationEntry entry, ConversationEntry.EntryType type,
-            String agentConfigVersion) {
+            String agentConfigVersion, String userId) {
         if (entry.getType() != type) {
             throw new IdempotencyConflictException("Conversation entry type must not change.");
         }
         if (entry.getAgentConfigVersion() != null && agentConfigVersion != null
                 && !Objects.equals(entry.getAgentConfigVersion(), agentConfigVersion)) {
             throw new IdempotencyConflictException("Agent configuration version must not change.");
+        }
+        if (entry.getUserId() != null && userId != null && !Objects.equals(entry.getUserId(), userId)) {
+            throw new IdempotencyConflictException("Conversation entry author must not change.");
         }
     }
 
