@@ -41,8 +41,8 @@ class ConversationEntryDAOTest {
                 ConversationEntryDAO.ErrorKeys.ERROR_FIND_CONVERSATION_ENTRY_MAX_SEQUENCE);
 
         methodExceptionTests(
-                () -> dao.findReplayEntries(Mockito.mock(Chat.class)),
-                ConversationEntryDAO.ErrorKeys.ERROR_FIND_CONVERSATION_ENTRY_REPLAY_ENTRIES);
+                () -> dao.findEntries(Mockito.mock(Chat.class), null, null),
+                ConversationEntryDAO.ErrorKeys.ERROR_FIND_CONVERSATION_ENTRIES);
     }
 
     void methodExceptionTests(Executable fn, Enum<?> key) {
